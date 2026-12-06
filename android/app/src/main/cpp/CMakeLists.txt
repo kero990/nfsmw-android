@@ -22,11 +22,20 @@ set(REXGLUE_RECOMP_DEBUG_INFO "none" CACHE STRING "Omit debug tables for the lar
 set(SDL_SHARED ON CACHE BOOL "SDL shared library loaded by SDLActivity" FORCE)
 set(SDL_STATIC OFF CACHE BOOL "Use SDL's shared Android library" FORCE)
 
-# The edition this APK embeds: app_cht is the Asia (traditional Chinese) tree that tools/editions/crear_arbol.py
-# builds from app/ by translating every 82xxxxxx address with the PAL -> Asia map. One APK carries one edition:
-# the recompiled code, GameEdition.SUPPORTED_SHA256 and assets/shaders/release/manifest.json all belong to the
-# same default.xex, and an APK built against app/ only accepts the PAL Spanish disc.
-add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../../../../app_cht" "nfsmw-app")
+set(NFSMW_EDITION_APP "app" CACHE STRING "Prepared edition source tree")
+if(NOT NFSMW_EDITION_APP MATCHES "^(app|app_[a-z][a-z0-9_]*)$")
+    message(FATAL_ERROR "Invalid edition source tree")
+endif()
+# Our fork ships the Asia (traditional Chinese) tree built by tools/editions/crear_arbol.py from app/ with the
+# PAL -> Asia map; the APK carries that one edition, and GameEdition.SUPPORTED_SHA256 plus
+# assets/shaders/release/manifest.json belong to the same default.xex. Everything else is upstream's
+# per-edition selection (see docs/ANDROID_EDITIONS.md).
+set(NFSMW_EDITION_LIBRARY "main" CACHE STRING "Edition shared library name")
+if(NOT NFSMW_EDITION_LIBRARY MATCHES "^(main|main_[a-z][a-z0-9_]*)$")
+    message(FATAL_ERROR "Invalid edition library name")
+endif()
+add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../../../../../${NFSMW_EDITION_APP}" "nfsmw-app")
+set_target_properties(nfsmw PROPERTIES OUTPUT_NAME "${NFSMW_EDITION_LIBRARY}")
 target_sources(nfsmw PRIVATE "${CMAKE_CURRENT_LIST_DIR}/android_touch.cpp"
                              "${CMAKE_CURRENT_LIST_DIR}/android_rendimiento.cpp")
 

@@ -251,7 +251,9 @@ jobs:
         run: |
           df -h /
           cd android
-          ./gradlew --no-daemon --stacktrace assembleRelease
+          # The edition is also build.gradle's default, named here so a change of default cannot silently
+          # turn this fork's APK into upstream's PAL Spain build (it would then reject the Asia executable).
+          ./gradlew --no-daemon --stacktrace assembleRelease -Pnfsmw.edition=cht
 
       - name: Check and package the APK
         id: apk

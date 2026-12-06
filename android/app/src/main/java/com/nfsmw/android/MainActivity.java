@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
     private Button sendReport;
     private File pendingReport;
     private boolean pendingGithub;
+    private LauncherSaves launcherSaves;
     private final ExecutorService importer = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -89,6 +90,11 @@ public final class MainActivity extends Activity {
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_FULLSCREEN |
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
         setContentView(buildScreen());
+        launcherSaves = new LauncherSaves(this, importer, busy -> {
+            launchGame.setEnabled(!busy);
+            selectFolder.setEnabled(!busy);
+        });
+        launcherSaves.recover();
         prepareSharedGameFolder();
         checkUpdates(false);
     }
@@ -262,6 +268,7 @@ public final class MainActivity extends Activity {
     // ---- Shader library ------------------------------------------------------------------------------------
 
     private void play() {
+        if (launcherSaves != null && launcherSaves.blocked()) return;
         if (GpuDrivers.selected(this) != null) {
             probeDriver(true);
             return;
@@ -275,20 +282,20 @@ public final class MainActivity extends Activity {
         importer.execute(() -> {
             GameEdition edition = GameEdition.of(this, sharedGameRoot());
             String problem = "nativo".equals(GameOptions.get(this, GameOptions.RENDERER))
-                    ? Diagnostics.incompatibility(this) : null;
+                    && !GameOptions.usesGles(this) ? Diagnostics.incompatibility(this) : null;
             mainHandler.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 launchGame.setEnabled(true);
-                if (edition != null && !edition.supported()) {
-                    // Another edition closes at once with "No function registered at 8262E768" (or 8262E9A8).
+                if (edition == null || !edition.supported() || !GameActivity.canLoad(edition)) {
+                    String reason = edition == null ? getString(R.string.edition_unreadable)
+                            : !edition.supported() ? getString(R.string.edition_unsupported_msg,
+                                    edition.describe(), GameEdition.compiledNames(),
+                                    GameEdition.SUPPORTED_SHA256.substring(0, 12))
+                            : getString(R.string.edition_restart_required);
                     new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                             .setTitle(getString(R.string.edition_unsupported_title))
-                            .setMessage(getString(R.string.edition_unsupported_msg,
-                                    edition.describe(), GameEdition.SUPPORTED_NAME,
-                                    GameEdition.SUPPORTED_SHA256.substring(0, 12)))
-                            .setPositiveButton(getString(R.string.action_back), null)
-                            .setNeutralButton(getString(R.string.action_play_anyway), (dialog, which) -> continuePlay(problem))
-                            .show();
+                            .setMessage(reason)
+                            .setPositiveButton(getString(R.string.action_back), null).show();
                     return;
                 }
                 continuePlay(problem);
@@ -304,21 +311,63 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(getString(R.string.renderer_test_title))
                 .setMessage(getString(R.string.renderer_test_msg, problem))
-                .setPositiveButton(getString(R.string.action_try_compat), (dialog, which) -> {
+                .setPositiveButton(getString(R.string.action_use_gles), (dialog, which) -> {
+                    GameOptions.set(this, GameOptions.RENDERER, "nativo");
+                    GameOptions.set(this, GameOptions.API, "gles");
+                    refreshOptions();
+                    playCompatibleGame();
+                })
+                .setNeutralButton(getString(R.string.action_try_compat), (dialog, which) -> {
                     GameOptions.set(this, GameOptions.RENDERER, "xenos");
                     refreshOptions();
                     playCompatibleGame();
                 })
-                .setNeutralButton(getString(R.string.action_send_diag), (dialog, which) -> chooseReportDestination())
                 .setNegativeButton(getString(R.string.action_back), null).show();
     }
 
     private void playCompatibleGame() {
-        if ("xenos".equals(GameOptions.get(this, GameOptions.RENDERER)) || ShaderBuilder.hasLibrary(sharedGameRoot())) {
-            startActivity(new Intent(this, GameActivity.class));
+        if (launcherSaves != null && launcherSaves.blocked()) return;
+        boolean xenos = "xenos".equals(GameOptions.get(this, GameOptions.RENDERER));
+        if (!xenos && !ShaderBuilder.hasLibrary(sharedGameRoot())) {
+            buildShaders(true, false);
+        } else if (!xenos && GameOptions.usesGles(this) && !ShaderBuilder.hasLibrary(sharedGameRoot(), true)) {
+            // The OpenGL ES library is made from the Vulkan one.
+            buildShaders(true, true);
         } else {
-            buildShaders(true);
+            startGame();
         }
+    }
+
+    /** Starts the game; with LAN play, first the host server and the server's IP (a name is resolved here). */
+    private void startGame() {
+        if (LanSettings.MODE_OFF.equals(LanSettings.mode(this))) {
+            startActivity(new Intent(this, GameActivity.class));
+            return;
+        }
+        boolean host = LanSettings.MODE_HOST.equals(LanSettings.mode(this));
+        if (host) {
+            LanServerService.start(this);
+        }
+        launchGame.setEnabled(false);
+        importer.execute(() -> {
+            String server = LanSettings.effectiveServer(this);
+            mainHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                launchGame.setEnabled(true);
+                if (server == null) {
+                    new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                            .setTitle(getString(R.string.lan_title))
+                            .setMessage(host
+                                    ? getString(R.string.lan_no_wifi)
+                                    : getString(R.string.lan_server_missing, LanSettings.server(this)))
+                            .setPositiveButton(getString(R.string.action_play_no_lan), (d, w) ->
+                                    startActivity(new Intent(this, GameActivity.class)))
+                            .setNegativeButton(getString(R.string.action_back), null).show();
+                    return;
+                }
+                startActivity(new Intent(this, GameActivity.class).putExtra(GameActivity.EXTRA_LAN_SERVER, server));
+            });
+        });
     }
 
     // ---- Tester reports ------------------------------------------------------------------------------------
@@ -443,8 +492,11 @@ public final class MainActivity extends Activity {
         });
     }
 
-    /** Builds nfsmw_shaders.nfsp from the game files (a minute or two, only once). */
-    private void buildShaders(boolean thenPlay) {
+    /**
+     * Builds nfsmw_shaders.nfsp from the game files (a minute or two, only once), or with gles
+     * nfsmw_shaders_gles.nfsp from it.
+     */
+    private void buildShaders(boolean thenPlay, boolean gles) {
         if (shaderBuilder != null) {
             return;
         }
@@ -453,9 +505,9 @@ public final class MainActivity extends Activity {
         selectFolder.setEnabled(false);
         shaderPanel.setVisibility(View.VISIBLE);
         shaderProgress.setProgress(0);
-        shaderText.setText(getString(R.string.shaders_building));
+        shaderText.setText(getString(gles ? R.string.shaders_building_gles : R.string.shaders_building));
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        shaderBuilder = new ShaderBuilder(this, sharedGameRoot(), new ShaderBuilder.Listener() {
+        shaderBuilder = new ShaderBuilder(this, sharedGameRoot(), gles, new ShaderBuilder.Listener() {
             @Override
             public void onProgress(float fraction, String text) {
                 shaderProgress.setProgress(Math.round(fraction * 1000));
@@ -468,7 +520,7 @@ public final class MainActivity extends Activity {
                 shaderPanel.setVisibility(View.GONE);
                 showChecks(sharedGameRoot());
                 if (thenPlay) {
-                    startActivity(new Intent(MainActivity.this, GameActivity.class));
+                    playCompatibleGame();  // the next library, if one is missing, or the game
                 }
             }
 
@@ -495,6 +547,9 @@ public final class MainActivity extends Activity {
         String launcherValue = LauncherLocale.get(this);
         optionsList.addView(optionRow(getString(R.string.option_launcher_language),
                 LauncherLocale.label(this, launcherValue), this::chooseLauncherLanguage));
+        optionsList.addView(optionRow(getString(R.string.option_saves), getString(R.string.option_saves_desc),
+                () -> launcherSaves.menu()));
+        optionsList.addView(optionRow(getString(R.string.option_profile), profileLabel(), this::chooseProfile));
         GpuDrivers.Driver driver = GpuDrivers.selected(this);
         optionsList.addView(optionRow(getString(R.string.option_vulkan_driver), driver == null ? getString(R.string.driver_system) : driver.name,
                 this::chooseDriver));
@@ -513,6 +568,129 @@ public final class MainActivity extends Activity {
                     controls.edit().putBoolean("stretch", !stretch).apply();
                     refreshOptions();
                 }));
+
+        TextView lan = label(getString(R.string.section_lan), 12, ACCENT, true);
+        lan.setPadding(0, dp(14), 0, dp(2));
+        optionsList.addView(lan);
+        optionsList.addView(optionRow(getString(R.string.option_lan_mode), LanSettings.describe(this), this::chooseLanMode));
+        String gamertag = LanSettings.gamertag(this);
+        optionsList.addView(optionRow(getString(R.string.option_gamertag),
+                gamertag.isEmpty() ? getString(R.string.gamertag_default) : gamertag, this::editGamertag));
+        if (LanSettings.MODE_JOIN.equals(LanSettings.mode(this))) {
+            String server = LanSettings.server(this);
+            optionsList.addView(optionRow(getString(R.string.option_server),
+                    server.isEmpty() ? getString(R.string.server_pick) : server, this::chooseLanServer));
+        }
+    }
+
+    // ---- LAN multiplayer -----------------------------------------------------------------------------------
+
+    private void chooseLanMode() {
+        String[] modes = {LanSettings.MODE_OFF, LanSettings.MODE_JOIN, LanSettings.MODE_HOST};
+        String[] labels = {getString(R.string.lan_off), getString(R.string.lan_join), getString(R.string.lan_host)};
+        int checked = java.util.Arrays.asList(modes).indexOf(LanSettings.mode(this));
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(getString(R.string.lan_title))
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    dialog.dismiss();
+                    String mode = modes[which];
+                    LanSettings.mode(this, mode);
+                    if (LanSettings.MODE_HOST.equals(mode)) {
+                        // The server's notification (its IP, the players and the stop button).
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 47);
+                        }
+                        LanServerService.start(this);
+                    } else {
+                        LanServerService.stop(this);
+                    }
+                    refreshOptions();
+                    if (LanSettings.MODE_JOIN.equals(mode) && LanSettings.server(this).isEmpty()) {
+                        chooseLanServer();
+                    } else if (!LanSettings.MODE_OFF.equals(mode)) {
+                        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                .setTitle(getString(R.string.lan_howto_title))
+                                .setMessage(getString(R.string.lan_howto_msg))
+                                .setPositiveButton(getString(R.string.action_got_it), null).show();
+                    }
+                })
+                .setNegativeButton(getString(R.string.action_cancel), null).show();
+    }
+
+    private void editGamertag() {
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setText(LanSettings.gamertag(this));
+        input.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(15)});
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(getString(R.string.option_gamertag))
+                .setMessage(getString(R.string.gamertag_msg))
+                .setView(input)
+                .setPositiveButton(getString(R.string.action_save), (dialog, which) -> {
+                    String value = input.getText().toString().trim();
+                    if (!LanSettings.validGamertag(value)) {
+                        reportError(getString(R.string.gamertag_invalid));
+                        return;
+                    }
+                    LanSettings.gamertag(this, value);
+                    refreshOptions();
+                })
+                .setNegativeButton(getString(R.string.action_cancel), null).show();
+    }
+
+    private void chooseLanServer() {
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setHint("192.168.1.20");
+        input.setText(LanSettings.server(this));
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(getString(R.string.lan_server_title))
+                .setMessage(getString(R.string.lan_server_msg))
+                .setView(input)
+                .setPositiveButton(getString(R.string.action_save), (dialog, which) -> {
+                    String value = input.getText().toString().trim();
+                    if (!LanSettings.validAddress(value)) {
+                        reportError(getString(R.string.invalid_address));
+                        return;
+                    }
+                    LanSettings.server(this, value);
+                    refreshOptions();
+                })
+                .setNeutralButton(getString(R.string.action_search_network), (dialog, which) -> searchLanServers())
+                .setNegativeButton(getString(R.string.action_cancel), null).show();
+    }
+
+    private void searchLanServers() {
+        AlertDialog searching = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setMessage(getString(R.string.lan_searching)).setCancelable(false).show();
+        importer.execute(() -> {
+            java.util.List<BuscadorServidores.Encontrado> found = BuscadorServidores.buscar();
+            mainHandler.post(() -> {
+                searching.dismiss();
+                if (isFinishing() || isDestroyed()) return;
+                if (found == null) {
+                    reportError(getString(R.string.lan_no_network));
+                    return;
+                }
+                if (found.isEmpty()) {
+                    reportError(getString(R.string.lan_no_servers));
+                    return;
+                }
+                String[] items = new String[found.size()];
+                for (int i = 0; i < items.length; i++) {
+                    BuscadorServidores.Encontrado e = found.get(i);
+                    items[i] = (e.nombre.isEmpty() ? e.ip : e.nombre + " · " + e.ip) + " · " + e.jugadores
+                            + " " + getString(e.jugadores == 1 ? R.string.lan_player_one : R.string.lan_player_many);
+                }
+                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle(getString(R.string.lan_servers_found))
+                        .setItems(items, (dialog, which) -> {
+                            LanSettings.server(this, found.get(which).ip);
+                            refreshOptions();
+                        })
+                        .setNegativeButton(getString(R.string.action_cancel), null).show();
+            });
+        });
     }
 
     private void chooseLauncherLanguage() {
@@ -558,7 +736,7 @@ public final class MainActivity extends Activity {
                     GpuDrivers.Driver driver = GpuDrivers.selected(this);
                     if (driver == null) return;
                     try { GpuDrivers.remove(this, driver); refreshOptions(); }
-                    catch (IOException error) { reportError(error.getMessage()); }
+                    catch (IOException error) { reportError(Text.message(error.getMessage())); }
                 })
                 .setNegativeButton(getString(R.string.action_back), null).show();
     }
@@ -596,6 +774,89 @@ public final class MainActivity extends Activity {
                         GpuDrivers.select(this, ""); refreshOptions();
                     }).show();
         } catch (Exception error) { playAfterProbe = false; reportError(getString(R.string.driver_report_invalid, error.getMessage())); }
+    }
+
+    private java.util.Map<String,String> profileValues(String prefix) {
+        java.util.Map<String,String> values = new java.util.LinkedHashMap<>();
+        for (String key : GraphicsPresets.KEYS) values.put(key, prefix.isEmpty() ? GameOptions.get(this, key)
+                : GameOptions.prefs(this).getString(prefix + key, ""));
+        return values;
+    }
+
+    /** A preset is stored as an id, so its name follows the launcher's language instead of the saved text. */
+    private String presetLabel(String id) {
+        switch (id) {
+            case "battery": return getString(R.string.preset_battery);
+            case "balanced": return getString(R.string.preset_balanced);
+            case "performance": return getString(R.string.preset_performance);
+            case "quality": return getString(R.string.preset_quality);
+            case "personal": return getString(R.string.profile_personal);
+            // Names written before the id was stored: same presets, in the language they were saved with.
+            case "Batería": return getString(R.string.preset_battery);
+            case "Equilibrado": return getString(R.string.preset_balanced);
+            case "Rendimiento": return getString(R.string.preset_performance);
+            case "Calidad": return getString(R.string.preset_quality);
+            case "Personalizado": return getString(R.string.profile_personal);
+            default: return id;
+        }
+    }
+
+    private static String presetId(int profile) {
+        switch (profile) {
+            case 0: return "battery";
+            case 1: return "balanced";
+            case 2: return "performance";
+            case 3: return "quality";
+            default: return "personal";
+        }
+    }
+
+    private String profileLabel() {
+        SharedPreferences prefs = GameOptions.prefs(this);
+        return profileValues("").equals(profileValues("preset_applied_"))
+                ? presetLabel(prefs.getString("preset_name", "personal")) : getString(R.string.profile_personal);
+    }
+
+    private void chooseProfile() {
+        boolean saved = GameOptions.prefs(this).getBoolean("preset_has_backup", false);
+        String[] names = new String[saved ? 5 : 4];
+        names[0] = getString(R.string.preset_battery);
+        names[1] = getString(R.string.preset_balanced);
+        names[2] = getString(R.string.preset_performance);
+        names[3] = getString(R.string.preset_quality);
+        if (saved) names[4] = getString(R.string.preset_saved);
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle(getString(R.string.option_profile))
+                .setItems(names, (dialog, which) -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle(names[which])
+                        .setMessage(which == 4 ? getString(R.string.profile_saved_msg)
+                                : getString(R.string.profile_apply_msg))
+                        .setPositiveButton(getString(R.string.profile_apply), (confirm, button) -> applyProfile(which))
+                        .setNegativeButton(getString(R.string.action_cancel), null).show())
+                .setNegativeButton(getString(R.string.action_close), null).show();
+    }
+
+    private void applyProfile(int profile) {
+        SharedPreferences prefs = GameOptions.prefs(this);
+        java.util.Map<String,String> next = profile == 4 ? profileValues("preset_backup_") : GraphicsPresets.values(profile);
+        // Validate against the launcher's actual options before changing any preference.
+        for (java.util.Map.Entry<String,String> entry : next.entrySet()) {
+            if (!java.util.Arrays.asList(GameOptions.find(entry.getKey()).values).contains(entry.getValue())) {
+                reportError(getString(R.string.profile_outdated)); return;
+            }
+        }
+        SharedPreferences.Editor edit = prefs.edit();
+        if (profile != 4) {
+            java.util.Map<String,String> previous = prefs.getBoolean("preset_has_backup", false) ? profileValues("preset_backup_") : null;
+            java.util.Map<String,String> backup = GraphicsPresets.preserve(profileValues(""), profileValues("preset_applied_"), previous);
+            for (java.util.Map.Entry<String,String> entry : backup.entrySet()) edit.putString("preset_backup_" + entry.getKey(), entry.getValue());
+            edit.putBoolean("preset_has_backup", true).putString("preset_name", presetId(profile));
+        } else edit.putString("preset_name", "personal");
+        for (java.util.Map.Entry<String,String> entry : next.entrySet()) {
+            edit.putString(entry.getKey(), entry.getValue());
+            edit.putString("preset_applied_" + entry.getKey(), entry.getValue());
+        }
+        if (!edit.commit()) reportError(getString(R.string.profile_save_failed));
+        refreshOptions();
     }
 
     private void chooseOption(GameOptions.Option option) {
@@ -721,6 +982,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (launcherSaves != null && launcherSaves.result(requestCode, resultCode, data)) return;
         if (requestCode == REQUEST_DRIVER_PROBE) {
             launchGame.setEnabled(true);
             showDriverReport(resultCode == RESULT_OK && data != null ? data.getStringExtra("gpu_report")
@@ -740,7 +1002,8 @@ public final class MainActivity extends Activity {
                         setImportStatus(getString(R.string.driver_imported, driver.name));
                     });
                 } catch (Exception error) {
-                    mainHandler.post(() -> reportError(getString(R.string.driver_import_failed, error.getMessage())));
+                    mainHandler.post(() -> reportError(getString(R.string.driver_import_failed,
+                            Text.message(error.getMessage()))));
                 }
             });
             return;
@@ -901,7 +1164,7 @@ public final class MainActivity extends Activity {
                 mainHandler.post(() -> {
                     showSharedGameFolder(null);
                     if ("nativo".equals(GameOptions.get(this, GameOptions.RENDERER)) &&
-                            !ShaderBuilder.hasLibrary(sharedGameRoot())) buildShaders(false);
+                            !ShaderBuilder.hasLibrary(sharedGameRoot())) buildShaders(false, false);
                 });
             } catch (Exception error) {
                 try { deleteRecursively(staging); } catch (IOException ignored) {}

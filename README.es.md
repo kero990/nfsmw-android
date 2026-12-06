@@ -16,18 +16,22 @@ Este repositorio es un fork del [repositorio Android original](https://github.co
 
 Aquí abajo queda el texto original del proyecto (en español, traducido del README inglés); sigue siendo válido salvo por la edición del juego y el idioma de la interfaz.
 
+**Estado del proyecto:** Este port recibe pocas o casi ninguna actualización debido a lo que su autor denuncia como robo de código por parte de otros «devs».
+
 Este proyecto adapta a Android el trabajo de recompilación de [nfsmw-nx](https://github.com/StevensND/nfsmw-nx) y el SDK [ReXGlue](https://github.com/rexglue/rexglue-sdk). La aplicación usa código C++ recompilado, SDL3 y el renderizador nativo sobre Vulkan. No emula una Xbox 360 ni incluye los archivos del juego.
+
+La versión 0.8.2 añade la [infraestructura de compilación por edición](docs/ANDROID_EDITIONS.md), selección estricta del módulo por XEX y cachés de shaders vinculadas al ejecutable. El APK publicado sigue incluyendo **solo PAL España**; las otras regiones necesitan sus ejecutables, preparación y pruebas. Esta versión no tiene prueba en teléfono ni emulador.
 
 ## Requisitos
 
 - Android 8 o posterior y procesador ARM64 (ARMv8.0 o posterior).
-- GPU con **Vulkan 1.1 o posterior** y las funciones necesarias de *descriptor indexing*: expuestas mediante Vulkan 1.2 o la extensión `VK_EXT_descriptor_indexing` en controladores 1.1. Una versión reciente de Vulkan no garantiza esas funciones opcionales. Desde la v0.3.7 ya no hacen falta `shaderInt64` ni *buffer device address*. El launcher comprueba tu GPU antes de jugar.
-- Una copia propia de **Need for Speed: Most Wanted (2005), Xbox 360, edición PAL España**, extraída y con `default.xex`, `NFS/` y `Movies/`. Este APK se compila para el ejecutable de esa edición; con otra edición el juego se cierra al arrancar y el launcher te avisa. Los archivos de la versión de PC, PS2 o una ISO sin extraer no sirven.
+- GPU con **Vulkan 1.1 o posterior** y las funciones necesarias de *descriptor indexing*, o la ruta **OpenGL ES 3.2 experimental** incorporada en 0.8.0. Vulkan expone esas funciones mediante Vulkan 1.2 o `VK_EXT_descriptor_indexing` en 1.1; una versión reciente no las garantiza. No hacen falta `shaderInt64` ni *buffer device address* en la ruta nativa. La compatibilidad de GLES requiere pruebas por dispositivo.
+- Una copia propia de **Need for Speed: Most Wanted (2005), Xbox 360, edición PAL España**, extraída y con `default.xex`, `NFS/` y `Movies/`. Este APK se compila para el ejecutable de esa edición; el launcher bloquea ejecutables sin un módulo compilado incluido. Los archivos de la versión de PC, PS2 o una ISO sin extraer no sirven.
 - Espacio en la memoria interna para el APK, la carpeta del juego y los archivos generados.
 
 Probado en un **Samsung Galaxy S25 Ultra** (Adreno 830), un **Galaxy A55** (Xclipse 530) y varios Mali (G57, G615, G68, G720) según los informes de los testers.
 
-**Todavía no funcionan** las GPU sin *descriptor indexing* ni siquiera con controladores modernos: Mali-G52/G72/G76 (Bifrost), Adreno 610 y PowerVR GE8320. El renderizador necesita otra gestión de texturas para ellas.
+Las GPU cuyos drivers no ofrecen *descriptor indexing* no pueden usar la ruta nativa Vulkan. Desde 0.8.0 pueden intentar **API gráfica → OpenGL ES**, con su biblioteca de shaders separada. Esto no confirma compatibilidad con todas las Mali, Adreno o PowerVR.
 
 ## Instalación y primer inicio
 
@@ -69,6 +73,12 @@ Instala el nuevo APK encima del anterior, **sin desinstalar ni borrar los datos 
 - **Mandos Bluetooth y USB**: funcionan como jugador 1 y ocultan los controles táctiles.
 - **Enviar crash o log**: genera un ZIP con el informe de tu dispositivo para compartirlo por correo o en un issue de GitHub. Adjunta el ZIP al formulario. Consulta [la guía para testers](docs/android-testers.md).
 
+## Novedades de la v0.8.1
+
+- **Partidas guardadas:** exportar ZIP, importar, crear un respaldo privado y restaurar el último. Verifica SHA-256 y CRC, respalda antes de importar y recupera operaciones interrumpidas. Conserva ajustes, shaders y cachés. Acepta únicamente ZIPs creados por esta función; exporta una copia externa antes de desinstalar.
+- **Perfil gráfico:** Batería, Equilibrado, Rendimiento y Calidad, con **Mis ajustes guardados** para volver a los valores personales. Encadenar perfiles no pisa ese respaldo. Son conjuntos de opciones, sin mejoras de FPS o consumo medidas.
+- Basada en tus cambios de 0.8.0: **GLES, LAN experimental y opciones de compatibilidad** permanecen integrados. Esta entrega pasa compilación y pruebas de archivos/preajustes; no hay nueva prueba física ni en emulador. Consulta [implementación](docs/EVOLVED_2_IMPLEMENTATION.md) y [resultados](docs/EVOLVED_2_TEST_RESULTS.md).
+
 ## Novedades de la v0.5.4
 
 - **Drivers Vulkan externos:** importa un ZIP Android ARM64 desde **Driver Vulkan → Importar ZIP**, selecciónalo y usa **Probar driver**. Puedes volver al del sistema o eliminar el paquete. Los drivers externos requieren Android 9+. Turnip es para Adreno; PanVK para Mali, con restricciones de dispositivo, Android y kernel. No se incluyen drivers en el APK.
@@ -77,7 +87,7 @@ Instala el nuevo APK encima del anterior, **sin desinstalar ni borrar los datos 
 - **Xclipse:** conversión conservadora de BC4/BC5 en CPU con el driver propietario de Samsung.
 - **Actualizaciones opcionales:** el launcher consulta las releases oficiales de GitHub en segundo plano y ofrece **Actualizar** o **Más tarde**. **Buscar actualizaciones** fuerza una consulta manual. Puedes jugar sin actualizar ni tener conexión.
 
-Arreglos adaptados y atribuidos al [fork de victorgbd](https://github.com/victorgbd/NFSMW-Recompiled-Mobile/commit/3d9358e13dd6a10fb4b82f64040cddd07b215362), conservando nuestro launcher. Consulta el [diagnóstico y las instrucciones de drivers](docs/compatibilidad-android-0.5.4.md). Se confirmaron la carrera y la prueba del driver del sistema en el S25 Ultra; todavía necesitamos confirmar cada combinación de Snapdragon 888/8 Gen 1, Adreno 720, Mali y Xclipse. La falta de funciones de descriptor indexing sigue siendo una limitación.
+Los arreglos de compatibilidad conservan nuestro launcher. Consulta el [diagnóstico y las instrucciones de drivers](docs/compatibilidad-android-0.5.4.md). Se confirmaron la carrera y la prueba del driver del sistema en el S25 Ultra; todavía necesitamos confirmar cada combinación de Snapdragon 888/8 Gen 1, Adreno 720, Mali y Xclipse. La falta de funciones de descriptor indexing sigue siendo una limitación.
 
 ## Novedades de la v0.3.8
 

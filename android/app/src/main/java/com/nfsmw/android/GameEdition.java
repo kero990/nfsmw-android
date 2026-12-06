@@ -13,33 +13,36 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 
 /**
- * Which edition of the game default.xex is.
+ * XEX identity and the native module actually included in this APK.
  *
- * The recompiled code inside the APK comes from the Asia (traditional Chinese) executable, built as app_cht by
- * tools/editions/crear_arbol.py. Another edition starts at a different entry point (0x8262E768 or 0x8262E960
- * instead of this build's 0x8262ECF8, read from the XEX header) and the game closes at once with
- * "No function registered at ..." (app_cht/overrides.toml). The launcher checks the SHA-256 of default.xex
- * against the installer's manifest (assets/shaders/release/manifest.json) and explains it before starting.
+ * Our fork carries one edition: app_cht, the Asia (traditional Chinese) tree that
+ * tools/editions/crear_arbol.py builds from app/ by translating every 82xxxxxx address with the PAL -> Asia
+ * map, so BuildConfig.GAME_EDITIONS lists that executable and the launcher accepts it before starting. The
+ * two constants below are the same identity, kept for the shader cache key and the launcher's explanation.
  */
 final class GameEdition {
     static final String SUPPORTED_SHA256 = "0cd7b9fa3957de085e298c91faa726116ad0079abaefead82c2f3337ee432e64";
     static final String SUPPORTED_NAME = "Asia (Chino tradicional)";
     private static final String PREFS = "nfsmw_edition";
 
+    private static final java.util.List<CompiledEditions.Entry> COMPILED =
+            CompiledEditions.parse(BuildConfig.GAME_EDITIONS);
+    final CompiledEditions.Entry compiled;
     final String sha256;
     final String name;  // the manifest's edition, or null if the executable is not in it
 
     private GameEdition(String sha256, String name) {
+        this.compiled = CompiledEditions.find(COMPILED, sha256);
         this.sha256 = sha256;
         this.name = name;
     }
 
     boolean supported() {
-        return SUPPORTED_SHA256.equals(sha256);
+        return compiled != null;
     }
 
     String describe() {
-        if (supported()) return SUPPORTED_NAME;
+        if (supported()) return compiled.name;
         return name != null ? name : "desconocida";
     }
 
@@ -48,22 +51,34 @@ final class GameEdition {
         File xex = new File(gameRoot, "default.xex");
         if (!xex.isFile()) return null;
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String key = xex.length() + ":" + xex.lastModified();
+        String key = xex.getAbsolutePath() + ":" + xex.length() + ":" + xex.lastModified();
         String sha = key.equals(prefs.getString("key", "")) ? prefs.getString("sha256", null) : null;
         if (sha == null) {
-            try (InputStream in = new FileInputStream(xex)) {
-                MessageDigest digest = MessageDigest.getInstance("SHA-256");
-                byte[] buffer = new byte[1 << 16];
-                for (int n; (n = in.read(buffer)) > 0; ) digest.update(buffer, 0, n);
-                StringBuilder hex = new StringBuilder();
-                for (byte b : digest.digest()) hex.append(String.format("%02x", b));
-                sha = hex.toString();
-            } catch (Exception e) {
-                return null;
-            }
+            sha = hash(xex);
+            if (sha == null) return null;
             prefs.edit().putString("key", key).putString("sha256", sha).apply();
         }
         return new GameEdition(sha, editionName(context, sha));
+    }
+
+    static String compiledNames() {
+        StringBuilder names = new StringBuilder();
+        for (CompiledEditions.Entry entry : COMPILED) {
+            if (names.length() > 0) names.append(", ");
+            names.append(entry.name);
+        }
+        return names.toString();
+    }
+
+    static String hash(File file) {
+        try (InputStream in = new FileInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[1 << 16];
+            for (int n; (n = in.read(buffer)) > 0;) digest.update(buffer, 0, n);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest()) hex.append(String.format("%02x", b));
+            return hex.toString();
+        } catch (Exception e) { return null; }
     }
 
     private static String editionName(Context context, String sha) {

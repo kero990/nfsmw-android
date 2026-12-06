@@ -8,8 +8,10 @@ plugins {
 // This fork ships one edition: cht, the Asia (traditional Chinese) tree built by
 // tools/editions/crear_arbol.py from app/ with the PAL -> Asia map, so it is the default here. Upstream's
 // catalogue (tools/editions/regional/ediciones.json) also knows cht, but its tools/android/editions.py
-// prepare refuses it: the shader recipe is missing for that executable, and this fork's shaders come from
-// assets/shaders/release/manifest.json instead. Its descriptor is therefore built in, below.
+// prepare cannot run here: for every non-PAL edition it demands --library and --pal-library, the private
+// NFSP shader containers, which are game data and stay out of the repository (and --rexglue, the host
+// generator). Its shader recipe is in this fork's assets/shaders/release/manifest.json already; what is
+// missing are those containers. Its descriptor is therefore built in, below.
 def editionId = providers.gradleProperty('nfsmw.edition').getOrElse('cht')
 if (!(editionId ==~ /[a-z][a-z0-9_]{0,31}/)) throw new GradleException('Invalid edition ID')
 def editionApp = editionId == 'pal_es' ? 'app' : "app_${editionId}"

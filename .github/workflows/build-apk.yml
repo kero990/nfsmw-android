@@ -53,7 +53,9 @@ name: Build APK
 #           ../assets/game_root/default_cn.xex --parejas tools/editions/asia/parejas_corregidas.json
 #   cp tools/editions/asia/tabla.tsv app_cht/tabla.tsv
 # and commit the result. crear_arbol.py exits 1 when it finds addresses it cannot translate safely
-# (826E4350, 826E4790, 826FBB68 at the time of writing); the tree is written anyway.
+# (60 of them after the v0.8.2 merge: nfsmw_red_sonda.cpp, nfsmw_panoramico.cpp and comments in
+# nfsmw_nativo_ganchos.cpp -- all behind cvars that default off; see tools/editions/asia/README.md);
+# the tree is written anyway.
 
 on:
   push:

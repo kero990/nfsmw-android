@@ -44,8 +44,13 @@ name: Build APK
 # permissions": the workflow cannot grant itself more than the repository allows. Without it the build still
 # runs and uploads the APK as an artifact, and only the last step fails.
 #
-# To cut a release: push a tag (git tag v0.6.0-zh.2 && git push fork v0.6.0-zh.2). To build without
-# publishing, run the workflow by hand from the Actions tab: it then only uploads the artifact.
+# Every successful run publishes: the release is named v<versionName>-zh (v0.8.2-zh) read from
+# android/app/build.gradle, and the tag is moved to the commit just built, so there is exactly one release
+# and it always matches main. A pushed v* tag names the release instead. The notes stay one line -- no
+# fingerprints, no secrets -- and the APK plus SHA256SUMS.txt are uploaded as assets (the same files also
+# stay on the run as an artifact).
+#
+# The workflow runs on push to main, on pushed v* tags, and on manual dispatch from the Actions tab.
 #
 # Maintenance: when app/src changes upstream, rebuild app_cht/src locally with
 #   REXGLUE=out/host/rexglue PYTHON=python3 bash tools/codegen.sh app
@@ -59,6 +64,7 @@ name: Build APK
 
 on:
   push:
+    branches: ['main']
     tags: ['v*']
   workflow_dispatch:
 
@@ -321,21 +327,51 @@ jobs:
           retention-days: 14
 
       - name: Publish the release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
           OUT=nfsmw-android-zh-arm64.apk
           NOTES="Built from $GITHUB_SHA by the Build APK workflow."
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            # Re-running a release means the tag was moved (delete it, tag the new commit, push): GitHub
-            # turns the existing release into a draft when its tag goes away, and its notes still name the
-            # older commit. Replace the assets and put both back.
-            gh release upload "$GITHUB_REF_NAME" "$OUT" SHA256SUMS.txt --clobber
-            gh release edit "$GITHUB_REF_NAME" --draft=false --notes "$NOTES"
-          else
-            gh release create "$GITHUB_REF_NAME" "$OUT" SHA256SUMS.txt \
-              --title "$GITHUB_REF_NAME" \
-              --notes "$NOTES"
+          # A pushed v* tag already exists on origin at this very commit: publish against it as-is, never
+          # move it. Any other run (push to main, manual dispatch) takes the name from versionName, so one
+          # version means one release, re-cut on every green run to point at the commit just built.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TAG=$GITHUB_REF_NAME
+            if gh release view "$TAG" > /dev/null 2>&1; then
+              gh release upload "$TAG" "$OUT" SHA256SUMS.txt --clobber
+              gh release edit "$TAG" --draft=false --notes "$NOTES"
+            else
+              gh release create "$TAG" "$OUT" SHA256SUMS.txt \
+                --title "$TAG" --notes "$NOTES"
+            fi
+            exit 0
           fi
+          VERSION=$(sed -n "s/^[[:space:]]*versionName[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" \
+                    android/app/build.gradle | head -1)
+          [ -n "$VERSION" ] || { echo "::error::no versionName in android/app/build.gradle"; exit 1; }
+          TAG="v$VERSION-zh"
+          # A release sits on its tag, and gh only creates a tag that does not exist yet: moving the
+          # release to this commit means dropping the old tag first (GitHub drafts a release whose tag
+          # went away, and the notes then name the older commit). GITHUB_SHA here is a commit, so it is a
+          # valid --target.
+          peeled=$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')
+          plain=$(git ls-remote --tags origin "refs/tags/$TAG" | awk 'NR==1{print $1}')
+          want=${peeled:-$plain}
+          if [ "$want" = "$GITHUB_SHA" ] && gh release view "$TAG" > /dev/null 2>&1; then
+            # Same commit as last time: just replace the assets.
+            gh release upload "$TAG" "$OUT" SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --draft=false --notes "$NOTES"
+            exit 0
+          fi
+          if [ -n "$want" ]; then
+            if gh release view "$TAG" > /dev/null 2>&1; then
+              gh release delete "$TAG" --yes --cleanup-tag
+            else
+              git push origin ":refs/tags/$TAG"
+            fi
+          fi
+          gh release create "$TAG" "$OUT" SHA256SUMS.txt \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --notes "$NOTES"

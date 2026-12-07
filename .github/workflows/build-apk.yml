@@ -46,11 +46,12 @@ name: Build APK
 #
 # Every successful run publishes: the release is named v<versionName>-zh (v0.8.2-zh) read from
 # android/app/build.gradle, and the tag is moved to the commit just built, so there is exactly one release
-# and it always matches main. A pushed v* tag names the release instead. The notes stay one line -- no
-# fingerprints, no secrets -- and the APK plus SHA256SUMS.txt are uploaded as assets (the same files also
-# stay on the run as an artifact).
+# and it always matches the commit it was run on. A pushed v* tag names the release instead. The notes stay
+# one line -- no fingerprints, no secrets -- and the APK plus SHA256SUMS.txt are uploaded as assets (the
+# same files also stay on the run as an artifact).
 #
-# The workflow runs on push to main, on pushed v* tags, and on manual dispatch from the Actions tab.
+# The workflow runs on manual dispatch from the Actions tab, and on pushed v* tags. Pushes to main do not
+# build: run it by hand when you want a release.
 #
 # Maintenance: when app/src changes upstream, rebuild app_cht/src locally with
 #   REXGLUE=out/host/rexglue PYTHON=python3 bash tools/codegen.sh app
@@ -62,9 +63,10 @@ name: Build APK
 # nfsmw_nativo_ganchos.cpp -- all behind cvars that default off; see tools/editions/asia/README.md);
 # the tree is written anyway.
 
+# Manual on purpose: pushes to main do NOT build (the tree changes too often to burn a runner on every
+# commit). Run it from the Actions tab; pushing a v* tag still builds and publishes under that tag name.
 on:
   push:
-    branches: ['main']
     tags: ['v*']
   workflow_dispatch:
 
@@ -334,8 +336,8 @@ jobs:
           OUT=nfsmw-android-zh-arm64.apk
           NOTES="Built from $GITHUB_SHA by the Build APK workflow."
           # A pushed v* tag already exists on origin at this very commit: publish against it as-is, never
-          # move it. Any other run (push to main, manual dispatch) takes the name from versionName, so one
-          # version means one release, re-cut on every green run to point at the commit just built.
+          # move it. Any other run (manual dispatch) takes the name from versionName, so one version means
+          # one release, re-cut on every green run to point at the commit just built.
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             TAG=$GITHUB_REF_NAME
             if gh release view "$TAG" > /dev/null 2>&1; then

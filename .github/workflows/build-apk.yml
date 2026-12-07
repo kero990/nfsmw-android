@@ -72,7 +72,11 @@ concurrency:
 
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04 ("resolute"), where apt.llvm.org has no
+    # llvm-toolchain-resolute-20 yet, so "apt-get install clang-20" dies with "does not have a Release
+    # file" and every later step is skipped. 24.04 ("noble") is what the successful runs used, and it is
+    # still a supported image. Bump only when apt.llvm.org publishes a repo for the new codename.
+    runs-on: ubuntu-24.04
     # 144 MB of generated C++ on four cores, ThinLTO at the end. Comfortably inside the six hour limit, but
     # it is a long build; the first runs are the ones to watch for memory (see the note in app_cht/CMakeLists.txt).
     timeout-minutes: 350
@@ -106,7 +110,11 @@ jobs:
           mkdir -p assets/game_root
           auth=()
           [ -n "$WEBDAV_USER" ] && auth=(--user "$WEBDAV_USER:$WEBDAV_PASS")
-          curl -fSL --retry 3 "${auth[@]}" -o assets/game_root/default_cn.xex "$BASE/$FILE"
+          # --retry on its own does not cover error 35 (connection reset during the TLS handshake), which
+          # is exactly what the WebDAV server kept doing: one reset killed the whole build. Retrying all
+          # errors costs at most a minute and turns that into a pass.
+          curl -fSL --retry 5 --retry-all-errors --retry-delay 10 --retry-max-time 600 \
+            "${auth[@]}" -o assets/game_root/default_cn.xex "$BASE/$FILE"
           ls -l assets/game_root/default_cn.xex
 
           # Catch a wrong edition, a truncated download or an HTML page where the file should be, before the
